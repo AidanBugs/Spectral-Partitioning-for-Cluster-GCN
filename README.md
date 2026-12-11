@@ -1,6 +1,6 @@
 # Spectral-Partitioning-for-Cluster-GCN
 ## Research Question
-Cluster GCN [link] is an algorithm designed to train GCN models on large data sets in an efficient way while minimizing the memory requirements through splitting the graph into strongly connected clusters. Cluster GCN does this by a graph partitioning method called METIS which primarily aims to minimize weight across the cut edges. 
+Cluster GCN [link](https://arxiv.org/abs/1905.07953) is an algorithm designed to train GCN models on large data sets in an efficient way while minimizing the memory requirements through splitting the graph into strongly connected clusters. Cluster GCN does this by a graph partitioning method called METIS which primarily aims to minimize weight across the cut edges. 
 
 Our research interjects by adding a term to incorporate information gain into the clusters, now allowing us to ask: Can information gain boost accuracy on low layer GCN’s while maintaining the training speedups of Cluster GCN?
 Implementation & Data
