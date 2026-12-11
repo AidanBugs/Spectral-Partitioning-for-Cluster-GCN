@@ -1,0 +1,91 @@
+"""Cluster-GCN training loop over an arbitrary node partition."""
+
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from .model import GCN, normalized_adj
+from .partition import to_csr
+
+
+class ClusterLoader:
+    """Each batch is the induced subgraph on `clusters_per_batch` randomly
+    chosen clusters, including the edges between them (Cluster-GCN's
+    "stochastic multiple partitions")."""
+
+    def __init__(self, A, parts, clusters_per_batch=1, seed=0):
+        self.A = A
+        self.clusters = [np.nonzero(parts == c)[0] for c in range(int(parts.max()) + 1)]
+        self.clusters = [c for c in self.clusters if len(c)]
+        self.q = clusters_per_batch
+        self.rng = np.random.default_rng(seed)
+
+    def __len__(self):
+        return -(-len(self.clusters) // self.q)
+
+    def __iter__(self):
+        perm = self.rng.permutation(len(self.clusters))
+        for i in range(0, len(perm), self.q):
+            nodes = np.concatenate([self.clusters[j] for j in perm[i:i + self.q]])
+            yield torch.from_numpy(nodes), normalized_adj(self.A[nodes][:, nodes])
+
+
+@torch.no_grad()
+def evaluate(model, x, adj_full, y, masks):
+    model.eval()
+    pred = model(x, adj_full).argmax(dim=-1)
+    return {k: (pred[m] == y[m]).float().mean().item() for k, m in masks.items()}
+
+
+def train_cluster_gcn(data, parts, num_layers=2, hidden=128, dropout=0.5, lr=0.01,
+                      weight_decay=0.0, epochs=200, clusters_per_batch=1,
+                      eval_every=5, seed=0, log=False):
+    """Train a GCN with Cluster-GCN minibatches over `parts`.
+
+    `data` is a dict with torch tensors x, y, edge_index, train_mask, val_mask,
+    test_mask. Returns test accuracy at the best validation epoch plus timing.
+    """
+    torch.manual_seed(seed)
+    x, y = data["x"], data["y"]
+    n = x.size(0)
+    A = to_csr(data["edge_index"].numpy(), n)
+    adj_full = normalized_adj(A)
+    masks = {k: data[f"{k}_mask"] for k in ("train", "val", "test")}
+
+    model = GCN(x.size(1), hidden, int(y.max()) + 1, num_layers, dropout)
+    opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    loader = ClusterLoader(A, parts, clusters_per_batch, seed=seed)
+
+    best = {"val": -1.0}
+    epoch_times = []
+    for epoch in range(1, epochs + 1):
+        model.train()
+        t0 = time.perf_counter()
+        for nodes, adj in loader:
+            m = masks["train"][nodes]
+            if not m.any():
+                continue
+            opt.zero_grad()
+            out = model(x[nodes], adj)
+            loss = F.cross_entropy(out[m], y[nodes][m])
+            loss.backward()
+            opt.step()
+        epoch_times.append(time.perf_counter() - t0)
+
+        if epoch % eval_every == 0 or epoch == epochs:
+            acc = evaluate(model, x, adj_full, y, masks)
+            if acc["val"] > best["val"]:
+                best = {**acc, "epoch": epoch}
+            if log:
+                print(f"epoch {epoch:4d} loss {loss.item():.4f} "
+                      f"train {acc['train']:.4f} val {acc['val']:.4f} test {acc['test']:.4f}")
+
+    return {
+        "best_epoch": best["epoch"],
+        "train_acc": best["train"],
+        "val_acc": best["val"],
+        "test_acc": best["test"],
+        "epoch_time": float(np.mean(epoch_times)),
+    }

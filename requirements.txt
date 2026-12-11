@@ -1,0 +1,6 @@
+numpy
+scipy
+torch
+torch_geometric
+pymetis; sys_platform != "win32"  # METIS baseline; no Windows build
+ogb  # only for ogbn-arxiv
