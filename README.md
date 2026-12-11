@@ -3,7 +3,9 @@
 Cluster GCN [link](https://arxiv.org/abs/1905.07953) is an algorithm designed to train GCN models on large data sets in an efficient way while minimizing the memory requirements through splitting the graph into strongly connected clusters. Cluster GCN does this by a graph partitioning method called METIS which primarily aims to minimize weight across the cut edges. 
 
 Our research interjects by adding a term to incorporate information gain into the clusters, now allowing us to ask: Can information gain boost accuracy on low layer GCN’s while maintaining the training speedups of Cluster GCN?
-Implementation & Data
+
+## Implementation & Data
+
 We will do this by combining the ideas from our original proposal with concepts suggested from Willis and Dr Tom to use the Fiedler vector to help determine where to make our vertex cut. Define our objective function as: 
 
 $$\min_{S \subset V}  \gamma \phi(S) - \lambda \frac{IG(S)}{\log_2 C}$$
