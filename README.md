@@ -6,7 +6,7 @@ Our research interjects by adding a term to incorporate information gain into th
 Implementation & Data
 We will do this by combining the ideas from our original proposal with concepts suggested from Willis and Dr Tom to use the Fiedler vector to help determine where to make our vertex cut. Define our objective function as: 
 
-$$\min_{S \subset V} \; \gamma \, \phi(S) - \lambda \, \frac{IG(S)}{\log_2 C}$$
+$$\min_{S \subset V}  \gamma \phi(S) - \lambda \frac{IG(S)}{\log_2 C}$$
 
 Where $IG(S)$ is still standard information gain with Shannon's entropy, $C$ is the number of classes, and let $\phi(S) = \frac{\text{cut}(S, \bar{S})}{\min(\text{vol}(S), \text{vol}(\bar{S}))}$, $\gamma \in \{0, 1\}$, $\lambda \in \{-1, -0.5, 0, 0.5, 1\}$, thus looking at the tradeoff between information gain and the conductance of a cut and different weights on these two terms. Since $IG(S) \le H(Y) \le \log_2 C$, dividing by $\log_2 C$ scales information gain to $[0, 1]$, the same range as $\phi(S)$, so neither term dominates just because of its units and $\lambda$ means the same thing across datasets with different numbers of classes. The reason for some negative $\lambda$ is to see if there is benefit to high vs low information gain on different systems that lean more heterophilous vs homophilious. 
 
