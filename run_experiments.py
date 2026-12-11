@@ -8,7 +8,9 @@ import os
 import time
 
 import numpy as np
+import torch
 
+from make_results import write_results_md
 from spcgcn.data import load_dataset
 from spcgcn.partition import metis_partition, partition_stats, spectral_partition
 from spcgcn.train import train_cluster_gcn
@@ -35,7 +37,9 @@ def get_args():
     p.add_argument("--weight-decay", type=float, default=0.0)
     p.add_argument("--epochs", type=int, default=200)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--out", default="results/results.csv")
+    p.add_argument("--results-md", default="results.md")
     return p.parse_args()
 
 
@@ -60,6 +64,10 @@ def partitions(args, data):
 def main():
     args = get_args()
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    settings = {k: getattr(args, k) for k in
+                ("num_parts", "clusters_per_batch", "imbalance", "layers", "hidden", "epochs", "split")}
+    settings["device"] = (torch.cuda.get_device_name(args.device)
+                          if args.device.startswith("cuda") else "CPU")
     rows = []
     for name in args.datasets:
         data = load_dataset(name, args.data_root, args.split)
@@ -73,10 +81,12 @@ def main():
                     data, parts, num_layers=args.layers, hidden=args.hidden,
                     dropout=args.dropout, lr=args.lr, weight_decay=args.weight_decay,
                     epochs=args.epochs, clusters_per_batch=args.clusters_per_batch, seed=seed,
+                    device=args.device,
                 )
                 accs.append(res["test_acc"])
                 rows.append({"dataset": name, "method": method, "gamma": gamma, "lambda": lam,
-                             "seed": seed, "partition_time": part_time, **stats, **res})
+                             "seed": seed, "num_nodes": n, "partition_time": part_time,
+                             **settings, **stats, **res})
             print(f"{name:14s} {method:8s} gamma={gamma} lambda={lam} "
                   f"test={np.mean(accs):.4f}+-{np.std(accs):.4f} "
                   f"within={stats['edge_within_frac']:.3f} H={stats['label_entropy']:.3f} "
@@ -86,6 +96,7 @@ def main():
                 w = csv.DictWriter(f, fieldnames=list(rows[0]))
                 w.writeheader()
                 w.writerows(rows)
+            write_results_md(args.out, args.results_md)
 
 
 if __name__ == "__main__":
