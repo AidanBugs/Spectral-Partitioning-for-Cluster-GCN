@@ -19,6 +19,7 @@ so this puts IG in [0, 1] like phi and keeps lambda comparable across datasets.
 
 import numpy as np
 import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import eigsh, ArpackNoConvergence
 
 DENSE_EIG_LIMIT = 1000
@@ -35,28 +36,80 @@ def to_csr(edge_index, num_nodes):
     return A
 
 
+def _two_smallest(L, seed):
+    """Eigenvectors for the two smallest eigenvalues of the normalized Laplacian L.
+
+    Uses shift-invert: eigsh on (L - sigma I)^-1 turns the smallest eigenvalues
+    of L into the largest, well-separated ones, so ARPACK converges even when
+    lambda_2 is ~1e-8 (chain-like graphs such as Roman-Empire). Iterating on the
+    largest eigenvalues of D^-1/2 A D^-1/2 instead cannot resolve such gaps and
+    returns a mix of low eigenvectors. sigma < 0 keeps L - sigma I nonsingular.
+    """
+    n = L.shape[0]
+    v0 = np.random.default_rng(seed).standard_normal(n)
+    try:
+        _, vecs = eigsh(L.tocsc(), k=2, sigma=-1e-3, which="LM", v0=v0)
+        return vecs
+    except (RuntimeError, ArpackNoConvergence):
+        pass
+    # Fallback: plain Lanczos on the largest eigenvalues of I - L.
+    try:
+        _, vecs = eigsh(sp.eye(n) - L, k=2, which="LA", v0=v0, tol=1e-8, maxiter=n * 10)
+    except ArpackNoConvergence as e:
+        vecs = e.eigenvectors
+        if vecs.shape[1] < 2:
+            raise
+    return vecs
+
+
 def fiedler_vector(A, seed=0):
     """Random-walk Fiedler vector D^-1/2 v2, where v2 is the second eigenvector
     of the normalized Laplacian I - D^-1/2 A D^-1/2."""
     n = A.shape[0]
     deg = np.asarray(A.sum(axis=1)).ravel()
     d_inv_sqrt = 1.0 / np.sqrt(np.where(deg > 0, deg, 1.0))
-    N = sp.diags(d_inv_sqrt) @ A @ sp.diags(d_inv_sqrt)
+    L = sp.eye(n) - sp.diags(d_inv_sqrt) @ A @ sp.diags(d_inv_sqrt)
 
     if n <= DENSE_EIG_LIMIT:
-        _, vecs = np.linalg.eigh(N.toarray())
-        v = vecs[:, -2]
+        _, vecs = np.linalg.eigh(L.toarray())
+        vecs = vecs[:, :2]
     else:
-        # Two largest eigenpairs of N == two smallest of the normalized Laplacian.
-        v0 = np.random.default_rng(seed).standard_normal(n)
-        try:
-            vals, vecs = eigsh(N, k=2, which="LA", v0=v0, tol=1e-6, maxiter=n * 10)
-        except ArpackNoConvergence as e:
-            vals, vecs = e.eigenvalues, e.eigenvectors
-            if vecs.shape[1] < 2:
-                raise
-        v = vecs[:, np.argsort(vals)[0]]
+        vecs = _two_smallest(L, seed)
+
+    # The trivial eigenvector is sqrt(deg). Project it out of both candidates
+    # and keep the one with the most left: that is v2 normally, and still a
+    # nontrivial component-separating vector when lambda_2 = 0 is repeated
+    # (a disconnected subgraph), where eigenvalue order alone is arbitrary.
+    u = np.sqrt(deg)
+    u = u / max(np.linalg.norm(u), 1e-300)
+    resid = vecs - np.outer(u, u @ vecs)
+    v = resid[:, np.argmax(np.linalg.norm(resid, axis=0))]
     return d_inv_sqrt * v
+
+
+def spectral_order(A, seed=0):
+    """Node order for the sweep cut: the Fiedler ordering, per connected component.
+
+    After a few bisections pieces are often disconnected (on PubMed, 26 of 31
+    bisections). There lambda_2 = 0 is repeated and the "Fiedler vector" is an
+    arbitrary mix of component indicators, so instead each component is sorted
+    by its own Fiedler vector and the components are laid out largest first.
+    The sweep can then cut between components for free or inside one along its
+    Fiedler ordering.
+    """
+    ncomp, lab = connected_components(A, directed=False)
+    if ncomp == 1:
+        return np.argsort(fiedler_vector(A, seed=seed), kind="stable")
+    sizes = np.bincount(lab)
+    by_comp = np.argsort(lab, kind="stable")
+    members = np.split(by_comp, np.cumsum(sizes)[:-1])
+    order = []
+    for c in np.argsort(-sizes, kind="stable"):
+        idx = members[c]
+        if len(idx) > 2:
+            idx = idx[np.argsort(fiedler_vector(A[idx][:, idx], seed=seed), kind="stable")]
+        order.append(idx)
+    return np.concatenate(order)
 
 
 def _entropy(counts):
@@ -109,7 +162,7 @@ def best_bisection(A, labels, label_mask, num_classes, gamma, lam, frac=0.5,
     """Split the nodes of A into (left, right) local index arrays, with the left
     side holding roughly `frac` of the nodes (within +-`imbalance` relative)."""
     n = A.shape[0]
-    order = np.argsort(fiedler_vector(A, seed=seed), kind="stable")
+    order = spectral_order(A, seed=seed)
     phi, ig = sweep_scores(A, order, labels, label_mask, num_classes)
     if normalize_ig and num_classes > 1:
         ig = ig / np.log2(num_classes)
@@ -174,6 +227,19 @@ def spectral_partition(edge_index, num_nodes, labels, label_mask, num_parts,
         stack.append((nodes[right], k - k_left))
         stack.append((nodes[left], k_left))
     return parts
+
+
+def objective_grid(gammas, lambdas):
+    """Distinct (gamma, lambda) pairs. With gamma = 0 the objective is just
+    -lambda * IG, whose argmin depends only on the sign of lambda, so those
+    lambdas collapse to -1, 0, 1."""
+    grid = []
+    for g in gammas:
+        for lam in lambdas:
+            pair = (float(g), float(np.sign(lam)) if g == 0 else float(lam))
+            if pair not in grid:
+                grid.append(pair)
+    return grid
 
 
 def metis_partition(edge_index, num_nodes, num_parts, seed=0):

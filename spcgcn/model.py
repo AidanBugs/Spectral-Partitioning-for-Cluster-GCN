@@ -19,16 +19,23 @@ def normalized_adj(A):
 
 
 class GCN(nn.Module):
-    def __init__(self, in_dim, hidden_dim, out_dim, num_layers=2, dropout=0.5):
+    """GCN where, with `skip`, each layer computes A_hat H W + H W_self: the
+    node's own features get a separate path instead of being averaged in with
+    its neighbors. This matters on heterophilous graphs and for deeper models."""
+
+    def __init__(self, in_dim, hidden_dim, out_dim, num_layers=2, dropout=0.5, skip=True):
         super().__init__()
         dims = [in_dim] + [hidden_dim] * (num_layers - 1) + [out_dim]
         self.lins = nn.ModuleList(nn.Linear(a, b) for a, b in zip(dims[:-1], dims[1:]))
+        self.self_lins = (nn.ModuleList(nn.Linear(a, b, bias=False) for a, b in zip(dims[:-1], dims[1:]))
+                          if skip else None)
         self.dropout = dropout
 
     def forward(self, x, adj):
         for i, lin in enumerate(self.lins):
             x = F.dropout(x, self.dropout, self.training)
-            x = torch.sparse.mm(adj, lin(x))
-            if i < len(self.lins) - 1:
-                x = F.relu(x)
+            h = torch.sparse.mm(adj, lin(x))
+            if self.self_lins is not None:
+                h = h + self.self_lins[i](x)
+            x = F.relu(h) if i < len(self.lins) - 1 else h
         return x
