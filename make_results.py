@@ -4,17 +4,18 @@ Configurations without results yet are listed with blank cells, so the file
 doubles as a checklist while the sweep is running."""
 
 import argparse
-import itertools
 import os
 from collections import defaultdict
 
 import numpy as np
 
+from spcgcn.partition import objective_grid
+
 DATASETS = {"roman-empire": "Roman-Empire", "pubmed": "PubMed", "ogbn-arxiv": "ogbn-arxiv"}
-GAMMAS = [0.0, 1.0]
-LAMBDAS = [-1.0, -0.5, 0.0, 0.5, 1.0]
-SETTINGS = [("num_parts", "clusters $k$"), ("clusters_per_batch", "clusters per batch $q$"),
-            ("imbalance", "size tolerance $\\epsilon$"), ("layers", "GCN layers"),
+LAYERS = [2, 3, 4]
+GRID = objective_grid([0.0, 1.0], [-1.0, -0.5, 0.0, 0.5, 1.0])
+SETTINGS = [("k", "clusters $k$"), ("clusters_per_batch", "clusters per batch $q$"),
+            ("imbalance", "size tolerance $\\epsilon$"), ("skip", "skip connection"),
             ("hidden", "hidden dim"), ("epochs", "epochs"), ("split", "data split"),
             ("device", "device")]
 
@@ -41,6 +42,8 @@ def config_key(row):
 
 
 def label(method, gamma, lam):
+    if method == "full":
+        return "Full-batch GCN (reference)"
     if method == "metis":
         return "METIS (Cluster-GCN)"
     return f"Spectral, $\\gamma={gamma:g}, \\lambda={lam:g}$"
@@ -60,36 +63,45 @@ def summarize(rows):
     }
 
 
-def section(name, rows):
+def table(rows, grid):
     by_config = defaultdict(list)
     for r in rows:
         by_config[config_key(r)].append(r)
-    configs = [("metis", None, None)] + [("spectral", g, l) for g, l in itertools.product(GAMMAS, LAMBDAS)]
+    configs = [("full", None, None), ("metis", None, None)] + [("spectral", g, l) for g, l in grid]
     configs += [c for c in by_config if c not in configs]
     summaries = {c: summarize(by_config[c]) for c in configs if c in by_config}
-    best = max((s["acc"] for s in summaries.values()), default=None)
+    best = max((s["acc"] for c, s in summaries.items() if c[0] != "full"), default=None)
 
-    lines = [f"## {DATASETS.get(name, name)}", ""]
-    if rows:
-        ideal = int(rows[0]["num_nodes"]) / int(rows[0]["num_parts"]) if "num_nodes" in rows[0] else None
-        if ideal:
-            lines += [f"Ideal cluster size $|V|/k$ = {ideal:.0f}.", ""]
-    lines += [HEADER, DIVIDER]
+    lines = [HEADER, DIVIDER]
     for c in configs:
         s = summaries.get(c)
         if s is None:
             lines.append(f"| {label(*c)} | | | | | | | |")
             continue
         acc = f"{s['acc']:.2f} ± {s['acc_std']:.2f}"
-        if s["acc"] == best:
+        if s["acc"] == best and c[0] != "full":
             acc = f"**{acc}**"
+        part_time = "–" if c[0] == "full" else f"{s['part_time']:.1f}"
         mem = f"{s['mem']:.1f}" if s["mem"] else "–"
-        lines.append(f"| {label(*c)} | {acc} | {s['part_time']:.1f} | {s['epoch_time']:.3f} | {mem} "
+        lines.append(f"| {label(*c)} | {acc} | {part_time} | {s['epoch_time']:.3f} | {mem} "
                      f"| {s['within']:.1f} | {s['entropy']:.3f} | {s['sizes']} |")
     return lines
 
 
-def render(rows):
+def section(name, rows, layers, grid):
+    lines = [f"## {DATASETS.get(name, name)}", ""]
+    if rows:
+        ideal = int(rows[0]["num_nodes"]) / int(rows[0]["k"])
+        lines += [f"Ideal cluster size $|V|/k$ = {ideal:.0f}.", ""]
+    by_layers = defaultdict(list)
+    for r in rows:
+        by_layers[int(r["layers"])].append(r)
+    for L in layers + [L for L in sorted(by_layers) if L not in layers]:
+        lines += [f"### {L} layers", ""] + table(by_layers.get(L, []), grid) + [""]
+    return lines
+
+
+def render(rows, layers=LAYERS, grid=GRID):
     by_dataset = defaultdict(list)
     for r in rows:
         by_dataset[r["dataset"]].append(r)
@@ -103,10 +115,12 @@ def render(rows):
     else:
         lines += ["No results yet. Run `python run_experiments.py`.", ""]
     lines += [
+        "- **Full-batch GCN**: trains on the whole graph each step (no partitioning). "
+        "Reference for what Cluster-GCN's dropped edges cost; not bolded.",
         "- **Test acc**: mean ± std over seeds, at the epoch with the best validation accuracy. "
-        "Best per dataset in bold.",
+        "Best Cluster-GCN partitioner per table in bold.",
         "- **Partition time**: one-time cost of building the clusters. "
-        "**Epoch time**: mean wall-clock time of one Cluster-GCN training epoch.",
+        "**Epoch time**: mean wall-clock time of one training epoch, excluding the first (warm-up).",
         "- **Peak GPU mem**: max GPU memory allocated during training (worst seed), excluding "
         "full-graph evaluation. Only the current batch's subgraph is on the GPU, as in Cluster-GCN.",
         "- **Edges kept in clusters**: share of edges with both endpoints in the same cluster "
@@ -114,16 +128,18 @@ def render(rows):
         "- **Label entropy in clusters**: size-weighted mean Shannon entropy of the training "
         "labels inside each cluster. Lower means label-purer clusters.",
         "- **Cluster sizes**: smallest–largest cluster, in nodes.",
+        "- With $\\gamma = 0$ only the sign of $\\lambda$ changes the partition, so that half of "
+        "the grid uses $\\lambda \\in \\{-1, 0, 1\\}$.",
         "",
     ]
     for d in datasets:
-        lines += section(d, by_dataset.get(d, [])) + [""]
+        lines += section(d, by_dataset.get(d, []), list(layers), grid)
     return "\n".join(lines)
 
 
-def write_results_md(csv_path="results/results.csv", out="results.md"):
+def write_results_md(csv_path="results/results.csv", out="results.md", layers=LAYERS, grid=GRID):
     with open(out, "w", encoding="utf-8") as f:
-        f.write(render(read_csv(csv_path)))
+        f.write(render(read_csv(csv_path), layers, grid))
 
 
 if __name__ == "__main__":

@@ -2,10 +2,11 @@
 `python -m tests.test_partition`."""
 
 import numpy as np
+import scipy.sparse as sp
 import torch
 
-from spcgcn.partition import (_entropy, partition_stats, spectral_partition,
-                              sweep_scores, to_csr)
+from spcgcn.partition import (_entropy, fiedler_vector, objective_grid, partition_stats,
+                              spectral_order, spectral_partition, sweep_scores, to_csr)
 from spcgcn.train import train_cluster_gcn
 
 
@@ -56,6 +57,40 @@ def test_negative_lambda_mixes_labels():
     pure = partition_stats(ei, n, spectral_partition(ei, n, y, mask, 4, 0.0, 1.0), y, mask)
     mixed = partition_stats(ei, n, spectral_partition(ei, n, y, mask, 4, 0.0, -1.0), y, mask)
     assert mixed["label_entropy"] > pure["label_entropy"] + 0.5
+
+
+def test_fiedler_on_path_graph():
+    # A long path has lambda_2 = 1 - cos(pi / (n - 1)) ~ 5e-8, as small as on
+    # Roman-Empire. The Fiedler vector is monotone along the path, so the
+    # sorted order must be the path itself (or its reverse).
+    n = 10000
+    A = to_csr(np.vstack([np.arange(n - 1), np.arange(1, n)]), n)
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    d = sp.diags(1 / np.sqrt(deg))
+    L = sp.eye(n) - d @ A @ d
+    v = fiedler_vector(A) * np.sqrt(deg)  # back to symmetric-Laplacian coordinates
+    rq = v @ (L @ v) / (v @ v)
+    assert np.isclose(rq, 1 - np.cos(np.pi / (n - 1)), rtol=1e-3), rq
+    order = np.argsort(fiedler_vector(A))
+    assert (order == np.arange(n)).all() or (order == np.arange(n)[::-1]).all()
+
+
+def test_spectral_order_on_disconnected_graph():
+    # Two components, each a two-block SBM. The order must keep each component
+    # contiguous, and within the larger one put its two blocks on either side.
+    ei1, n1, _ = sbm([400, 400], 0.05, 0.002, seed=1)
+    ei2, n2, _ = sbm([150, 150], 0.1, 0.005, seed=2)
+    ei = np.hstack([ei1, ei2 + n1])
+    order = spectral_order(to_csr(ei, n1 + n2))
+    assert set(order[:n1].tolist()) == set(range(n1))
+    first = order[:400]
+    assert (first < 400).mean() > 0.95 or (first >= 400).mean() > 0.95
+
+
+def test_objective_grid_collapses_gamma_zero():
+    grid = objective_grid([0.0, 1.0], [-1.0, -0.5, 0.0, 0.5, 1.0])
+    assert grid[:3] == [(0.0, -1.0), (0.0, 0.0), (0.0, 1.0)]
+    assert len(grid) == 8
 
 
 def test_training_runs():

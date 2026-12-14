@@ -26,6 +26,13 @@ class ClusterLoader:
         return -(-len(self.clusters) // self.q)
 
     def __iter__(self):
+        if len(self.clusters) == 1:
+            # Full-batch: the one batch never changes, so build it once.
+            if not hasattr(self, "_full"):
+                nodes = self.clusters[0]
+                self._full = (torch.from_numpy(nodes), normalized_adj(self.A[nodes][:, nodes]))
+            yield self._full
+            return
         perm = self.rng.permutation(len(self.clusters))
         for i in range(0, len(perm), self.q):
             nodes = np.concatenate([self.clusters[j] for j in perm[i:i + self.q]])
@@ -48,7 +55,7 @@ def _sync(device):
 
 def train_cluster_gcn(data, parts, num_layers=2, hidden=128, dropout=0.5, lr=0.01,
                       weight_decay=0.0, epochs=200, clusters_per_batch=1,
-                      eval_every=5, seed=0, device="cpu", log=False):
+                      eval_every=5, seed=0, device="cpu", skip=True, log=False):
     """Train a GCN with Cluster-GCN minibatches over `parts`.
 
     `data` is a dict with CPU torch tensors x, y, edge_index, train_mask,
@@ -64,7 +71,7 @@ def train_cluster_gcn(data, parts, num_layers=2, hidden=128, dropout=0.5, lr=0.0
     adj_full = normalized_adj(A)
     masks = {k: data[f"{k}_mask"] for k in ("train", "val", "test")}
 
-    model = GCN(x.size(1), hidden, int(y.max()) + 1, num_layers, dropout).to(device)
+    model = GCN(x.size(1), hidden, int(y.max()) + 1, num_layers, dropout, skip).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
     loader = ClusterLoader(A, parts, clusters_per_batch, seed=seed)
 
